@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Minds - Encuesta de Bienestar Laboral</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- React y ReactDOM -->
+    <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <!-- Babel para JSX -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <!-- Chart.js para gráficos -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <!-- date-fns para manejo de fechas -->
+    <script src="https://cdn.jsdelivr.net/npm/date-fns@3.6.0/index.min.js"></script>
+    <style>
+        html { scroll-behavior: smooth; }
+        /* Ocultar flechas de input number */
+        input[type=number]::-webkit-inner-spin-button,
+        input[type=number]::-webkit-outer-spin-button {
+            -webkit-appearance: none;
+            margin: 0;
+        }
+        input[type=number] {
+            -moz-appearance: textfield;
+            appearance: textfield;
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans antialiased">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        // ---------- CONSTANTES ----------
+        const STORAGE_RESPUESTAS_KEY = 'minds_respuestas';
+        const STORAGE_ULTIMO_VOTO_KEY = 'minds_ultimo_voto';
+        const LOGIN_USER = 'admin';
+        const LOGIN_PASS = 'rh2026';
+        
+        // Preguntas fijas (5)
+        const PREGUNTAS = [
+            "¿Cómo calificas tu nivel de estrés hoy? (1 = Muy bajo, 5 = Muy alto)",
+            "¿Te sientes valorado/a por tu equipo? (1 = Nada, 5 = Totalmente)",
+            "¿Tienes claridad sobre tus tareas diarias? (1 = Nada claro, 5 = Muy claro)",
+            "¿El ambiente laboral es positivo? (1 = Muy negativo, 5 = Muy positivo)",
+            "¿La empresa se preocupa por tu salud mental? (1 = Nada, 5 = Mucho)"
+        ];
+
+        // Función helper para guardar respuestas (anónimo)
+        function guardarRespuesta(respuestasArray) {
+            const existing = localStorage.getItem(STORAGE_RESPUESTAS_KEY);
+            const respuestas = existing ? JSON.parse(existing) : [];
+            const nueva = {
+                id: Date.now(),
+                timestamp: new Date().toISOString(),
+                respuestas: respuestasArray  // array de 5 números (1-5)
+            };
+            respuestas.push(nueva);
+            localStorage.setItem(STORAGE_RESPUESTAS_KEY, JSON.stringify(respuestas));
+            return true;
+        }
+
+        // Verificar si el usuario (navegador) ya votó hoy (últimas 24h)
+        function yaVotoHoy() {
+            const ultimo = localStorage.getItem(STORAGE_ULTIMO_VOTO_KEY);
+            if (!ultimo) return false;
+            const ultimoTimestamp = parseInt(ultimo, 10);
+            const ahora = Date.now();
+            const horas24 = 24 * 60 * 60 * 1000;
+            return (ahora - ultimoTimestamp) < horas24;
+        }
+
+        function registrarVoto() {
+            localStorage.setItem(STORAGE_ULTIMO_VOTO_KEY, Date.now().toString());
+        }
+
+        // Obtener todas las respuestas almacenadas
+        function obtenerRespuestas() {
+            const data = localStorage.getItem(STORAGE_RESPUESTAS_KEY);
+            return data ? JSON.parse(data) : [];
+        }
+
+        // ----- COMPONENTE DE LOGIN MODAL (simple) -----
+        const LoginModal = ({ onLogin, onClose }) => {
+            const [user, setUser] = React.useState('');
+            const [pass, setPass] = React.useState('');
+            const [error, setError] = React.useState('');
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                if (user === LOGIN_USER && pass === LOGIN_PASS) {
+                    onLogin();
+                } else {
+                    setError('Usuario o contraseña incorrectos');
+                }
+            };
+
+            return (
+                <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+                    <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 relative">
+                        <button onClick={onClose} className="absolute top-3 right-3 text-gray-400 hover:text-gray-600 text-xl">&times;</button>
+                        <h2 className="text-2xl font-bold text-indigo-600 mb-4">Acceso RR.HH.</h2>
+                        <form onSubmit={handleSubmit} className="space-y-4">
+                            <div>
+                                <label className="block text-sm font-medium text-slate-700">Usuario</label>
+                                <input type="text" value={user} onChange={(e) => setUser(e.target.value)} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" required />
+                            </div>
+                            <div>
+                                <label className="block text-sm font-medium text-slate-700">Contraseña</label>
+                                <input type="password" value={pass} onChange={(e) => setPass(e.target.value)} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 focus:ring-indigo-500 focus:border-indigo-500" required />
+                            </div>
+                            {error && <p className="text-red-500 text-sm">{error}</p>}
+                            <button type="submit" className="w-full bg-indigo-600 text-white py-2 rounded-lg hover:bg-indigo-700 transition">Ingresar</button>
+                        </form>
+                    </div>
+                </div>
+            );
+        };
+
+        // ----- COMPONENTE ENCUESTA PÚBLICA -----
+        const EncuestaPublica = () => {
+            const [votadoHoy, setVotadoHoy] = React.useState(yaVotoHoy);
+            const [respuestas, setRespuestas] = React.useState(Array(5).fill(3)); // valor por defecto 3
+            const [enviado, setEnviado] = React.useState(false);
+            const [errorMsg, setErrorMsg] = React.useState('');
+
+            const handleChange = (index, value) => {
+                const nuevas = [...respuestas];
+                nuevas[index] = parseInt(value, 10);
+                setRespuestas(nuevas);
+            };
+
+            const handleSubmit = (e) => {
+                e.preventDefault();
+                if (votadoHoy) {
+                    setErrorMsg('Ya has participado hoy. Vuelve mañana.');
+                    return;
+                }
+                // validar que todas estén entre 1 y 5
+                if (respuestas.some(r => r < 1 || r > 5)) {
+                    setErrorMsg('Por favor responde todas las preguntas (1 a 5).');
+                    return;
+                }
+                // guardar respuesta anónima
+                guardarRespuesta(respuestas);
+                registrarVoto();
+                setEnviado(true);
+                setVotadoHoy(true);
+                setErrorMsg('');
+            };
+
+            if (enviado || votadoHoy) {
+                return (
+                    <div className="bg-white rounded-2xl shadow-xl p-8 text-center max-w-2xl mx-auto">
+                        <div className="text-green-500 text-6xl mb-4">✓</div>
+                        <h3 className="text-2xl font-bold text-slate-800">¡Gracias por tu respuesta anónima!</h3>
+                        <p className="text-slate-500 mt-2">Tu opinión es muy valiosa. Podrás volver a participar mañana.</p>
+                    </div>
+                );
+            }
+
+            return (
+                <div className="bg-white rounded-2xl shadow-xl p-6 md:p-8 max-w-3xl mx-auto">
+                    <h2 className="text-2xl font-bold text-indigo-600 mb-2">Encuesta de Bienestar Laboral</h2>
+                    <p className="text-slate-500 mb-6 text-sm">Tus respuestas son completamente anónimas y se guardan de forma segura.</p>
+                    <form onSubmit={handleSubmit} className="space-y-6">
+                        {PREGUNTAS.map((pregunta, idx) => (
+                            <div key={idx} className="border-b border-slate-100 pb-4">
+                                <label className="block font-medium text-slate-700 mb-2">{idx+1}. {pregunta}</label>
+                                <div className="flex gap-3 flex-wrap">
+                                    {[1,2,3,4,5].map(val => (
+                                        <label key={val} className="flex flex-col items-center cursor-pointer">
+                                            <input type="radio" name={`p${idx}`} value={val} checked={respuestas[idx] === val} onChange={() => handleChange(idx, val)} className="hidden peer" />
+                                            <div className="w-12 h-12 rounded-full border-2 border-slate-200 flex items-center justify-center text-slate-600 peer-checked:bg-indigo-600 peer-checked:text-white peer-checked:border-indigo-600 hover:bg-indigo-50 transition">
+                                                {val}
+                                            </div>
+                                            <span className="text-xs mt-1 text-slate-400">{val===1?'Muy bajo':val===5?'Muy alto':''}</span>
+                                        </label>
+                                    ))}
+                                </div>
+                            </div>
+                        ))}
+                        {errorMsg && <p className="text-red-500 text-sm">{errorMsg}</p>}
+                        <button type="submit" className="w-full bg-indigo-600 text-white py-3 rounded-xl font-semibold hover:bg-indigo-700 transition shadow-md">Enviar respuestas anónimas</button>
+                    </form>
+                </div>
+            );
+        };
+
+        // ----- COMPONENTE PANEL RRHH (requiere login) -----
+        const PanelRRHH = ({ onLogout }) => {
+            const [respuestas, setRespuestas] = React.useState([]);
+            const [fechaInicio, setFechaInicio] = React.useState('');
+            const [fechaFin, setFechaFin] = React.useState('');
+            const [datosFiltrados, setDatosFiltrados] = React.useState([]);
+            
+            // Referencias para gráficos
+            const barChartRef = React.useRef(null);
+            const lineChartRef = React.useRef(null);
+            let barChartInstance = React.useRef(null);
+            let lineChartInstance = React.useRef(null);
+
+            // Cargar datos del localStorage
+            const cargarDatos = () => {
+                const todas = obtenerRespuestas();
+                setRespuestas(todas);
+                aplicarFiltro(todas, fechaInicio, fechaFin);
+            };
+
+            const aplicarFiltro = (data, inicio, fin) => {
+                let filtradas = [...data];
+                if (inicio) {
+                    const fechaInicioObj = new Date(inicio);
+                    fechaInicioObj.setHours(0,0,0,0);
+                    filtradas = filtradas.filter(r => new Date(r.timestamp) >= fechaInicioObj);
+                }
+                if (fin) {
+                    const fechaFinObj = new Date(fin);
+                    fechaFinObj.setHours(23,59,59,999);
+                    filtradas = filtradas.filter(r => new Date(r.timestamp) <= fechaFinObj);
+                }
+                setDatosFiltrados(filtradas);
+            };
+
+            const handleFiltrar = () => {
+                aplicarFiltro(respuestas, fechaInicio, fechaFin);
+            };
+
+            const limpiarFiltros = () => {
+                setFechaInicio('');
+                setFechaFin('');
+                setDatosFiltrados(respuestas);
+            };
+
+            // Exportar a CSV
+            const exportarCSV = () => {
+                if (datosFiltrados.length === 0) return alert('No hay datos para exportar');
+                const cabeceras = ['Fecha', 'P1_Estrés', 'P2_Valoración', 'P3_Claridad', 'P4_Ambiente', 'P5_SaludMental'];
+                const filas = datosFiltrados.map(r => [
+                    new Date(r.timestamp).toLocaleString(),
+                    ...r.respuestas
+                ]);
+                const contenido = [cabeceras, ...filas].map(row => row.join(',')).join('\n');
+                const blob = new Blob([contenido], { type: 'text/csv;charset=utf-8;' });
+                const link = document.createElement('a');
+                const url = URL.createObjectURL(blob);
+                link.href = url;
+                link.setAttribute('download', 'respuestas_encuesta.csv');
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                URL.revokeObjectURL(url);
+            };
+
+            // Calcular estadísticas
+            const calcularPromedios = () => {
+                if (datosFiltrados.length === 0) return Array(5).fill(0);
+                const sumas = [0,0,0,0,0];
+                datosFiltrados.forEach(d => {
+                    d.respuestas.forEach((val, idx) => sumas[idx] += val);
+                });
+                return sumas.map(s => (s / datosFiltrados.length).toFixed(2));
+            };
+
+            const calcularEstrésGeneral = () => {
+                // El estrés se mide principalmente por pregunta 1 (alta = más estrés)
+                // Para las preguntas 2-5, invertir: (6 - respuesta) para que un valor bajo indique malestar
+                if (datosFiltrados.length === 0) return 0;
+                let totalEstrés = 0;
+                datosFiltrados.forEach(d => {
+                    const p1 = d.respuestas[0]; // estrés directo (1-5)
+                    const p2_inv = 6 - d.respuestas[1];
+                    const p3_inv = 6 - d.respuestas[2];
+                    const p4_inv = 6 - d.respuestas[3];
+                    const p5_inv = 6 - d.respuestas[4];
+                    const suma = p1 + p2_inv + p3_inv + p4_inv + p5_inv; // máximo 25, mínimo 5
+                    totalEstrés += (suma - 5) / 20 * 100; // porcentaje
+                });
+                return (totalEstrés / datosFiltrados.length).toFixed(1);
+            };
+
+            // Evolución diaria (promedio de estrés por día)
+            const obtenerEvolucionDiaria = () => {
+                if (datosFiltrados.length === 0) return [];
+                const mapDias = new Map();
+                datosFiltrados.forEach(d => {
+                    const fecha = new Date(d.timestamp).toISOString().split('T')[0];
+                    let estrésEncuesta = 0;
+                    const p1 = d.respuestas[0];
+                    const p2_inv = 6 - d.respuestas[1];
+                    const p3_inv = 6 - d.respuestas[2];
+                    const p4_inv = 6 - d.respuestas[3];
+                    const p5_inv = 6 - d.respuestas[4];
+                    const suma = p1 + p2_inv + p3_inv + p4_inv + p5_inv;
+                    const porcentaje = (suma - 5) / 20 * 100;
+                    if (mapDias.has(fecha)) {
+                        const prev = mapDias.get(fecha);
+                        mapDias.set(fecha, { suma: prev.suma + porcentaje, count: prev.count + 1 });
+                    } else {
+                        mapDias.set(fecha, { suma: porcentaje, count: 1 });
+                    }
+                });
+                const evolucion = Array.from(mapDias.entries()).map(([fecha, data]) => ({
+                    fecha,
+                    promedio: data.suma / data.count
+                })).sort((a,b) => a.fecha.localeCompare(b.fecha));
+                return evolucion;
+            };
+
+            // Detección de patrones (ejemplo: más estrés los lunes)
+            const detectarPatrones = () => {
+                if (datosFiltrados.length === 0) return "No hay datos suficientes para patrones.";
+                let diasSemana = { 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 0: [] };
+                datosFiltrados.forEach(d => {
+                    const fecha = new Date(d.timestamp);
+                    const dia = fecha.getDay(); // 0 domingo, 1 lunes...
+                    let estrésEncuesta = 0;
+                    const p1 = d.respuestas[0];
+                    const p2_inv = 6 - d.respuestas[1];
+                    const p3_inv = 6 - d.respuestas[2];
+                    const p4_inv = 6 - d.respuestas[3];
+                    const p5_inv = 6 - d.respuestas[4];
+                    const suma = p1 + p2_inv + p3_inv + p4_inv + p5_inv;
+                    const porcentaje = (suma - 5) / 20 * 100;
+                    diasSemana[dia].push(porcentaje);
+                });
+                const promedios = {};
+                for (let dia in diasSemana) {
+                    if (diasSemana[dia].length > 0) {
+                        const avg = diasSemana[dia].reduce((a,b)=>a+b,0)/diasSemana[dia].length;
+                        promedios[dia] = avg;
+                    }
+                }
+                let lunes = promedios[1] || 0;
+                let otros = (promedios[2] || 0) + (promedios[3] || 0) + (promedios[4] || 0) + (promedios[5] || 0);
+                let otrosCount = [2,3,4,5].filter(d => promedios[d] !== undefined).length;
+                let promedioOtros = otrosCount > 0 ? otros / otrosCount : 0;
+                if (lunes > promedioOtros + 10) {
+                    return "⚠️ Patrón detectado: Los lunes se reporta significativamente más estrés que el resto de la semana. Considere actividades de inicio de semana.";
+                } else {
+                    return "✅ No se detectan patrones anómalos en días específicos.";
+                }
+            };
+
+            // Renderizar gráficos con Chart.js
+            React.useEffect(() => {
+                if (datosFiltrados.length === 0) return;
+                const promedios = calcularPromedios();
+                // Gráfico de barras
+                if (barChartInstance.current) barChartInstance.current.destroy();
+                const ctxBar = barChartRef.current.getContext('2d');
+                barChartInstance.current = new Chart(ctxBar, {
+                    type: 'bar',
+                    data: {
+                        labels: ['P1: Estrés', 'P2: Valoración', 'P3: Claridad', 'P4: Ambiente', 'P5: Salud Mental'],
+                        datasets: [{
+                            label: 'Promedio (1-5)',
+                            data: promedios,
+                            backgroundColor: 'rgba(99, 102, 241, 0.6)',
+                            borderColor: 'rgb(79, 70, 229)',
+                            borderWidth: 1
+                        }]
+                    },
+                    options: {
+                        scales: { y: { min: 1, max: 5, title: { display: true, text: 'Puntuación' } } }
+                    }
+                });
+
+                // Gráfico de líneas - evolución diaria
+                if (lineChartInstance.current) lineChartInstance.current.destroy();
+                const evolucion = obtenerEvolucionDiaria();
+                if (evolucion.length > 0) {
+                    const ctxLine = lineChartRef.current.getContext('2d');
+                    lineChartInstance.current = new Chart(ctxLine, {
+                        type: 'line',
+                        data: {
+                            labels: evolucion.map(e => e.fecha),
+                            datasets: [{
+                                label: 'Estrés general diario (%)',
+                                data: evolucion.map(e => e.promedio),
+                                borderColor: 'rgb(239, 68, 68)',
+                                backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                                tension: 0.3,
+                                fill: true
+                            }]
+                        },
+                        options: {
+                            scales: { y: { min: 0, max: 100, title: { display: true, text: '% Estrés' } } }
+                        }
+                    });
+                }
+            }, [datosFiltrados]);
+
+            React.useEffect(() => {
+                cargarDatos();
+            }, []);
+
+            const totalEncuestas = datosFiltrados.length;
+            const promediosArray = calcularPromedios();
+            const estresGeneral = calcularEstrésGeneral();
+            const patron = detectarPatrones();
+
+            return (
+                <div className="max-w-7xl mx-auto px-4 py-8">
+                    <div className="flex justify-between items-center mb-6 flex-wrap gap-4">
+                        <h1 className="text-3xl font-bold text-indigo-600">Panel de Bienestar Laboral</h1>
+                        <button onClick={onLogout} className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-4 py-2 rounded-lg transition">Cerrar sesión</button>
+                    </div>
+
+                    {/* Filtros */}
+                    <div className="bg-white p-4 rounded-xl shadow mb-6 flex flex-wrap gap-4 items-end">
+                        <div>
+                            <label className="block text-sm font-medium">Desde</label>
+                            <input type="date" value={fechaInicio} onChange={(e) => setFechaInicio(e.target.value)} className="border rounded px-3 py-2" />
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium">Hasta</label>
+                            <input type="date" value={fechaFin} onChange={(e) => setFechaFin(e.target.value)} className="border rounded px-3 py-2" />
+                        </div>
+                        <button onClick={handleFiltrar} className="bg-indigo-600 text-white px-4 py-2 rounded-lg">Filtrar</button>
+                        <button onClick={limpiarFiltros} className="bg-slate-300 px-4 py-2 rounded-lg">Limpiar</button>
+                        <button onClick={exportarCSV} className="bg-emerald-600 text-white px-4 py-2 rounded-lg">Exportar CSV</button>
+                    </div>
+
+                    {/* Tarjetas resumen */}
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
+                        <div className="bg-white p-5 rounded-xl shadow">
+                            <p className="text-slate-500 text-sm">Total respuestas</p>
+                            <p className="text-3xl font-bold text-indigo-600">{totalEncuestas}</p>
+                        </div>
+                        <div className="bg-white p-5 rounded-xl shadow">
+                            <p className="text-slate-500 text-sm">Estrés general (índice)</p>
+                            <p className="text-3xl font-bold text-rose-500">{estresGeneral}%</p>
+                            <p className="text-xs text-slate-400">Basado en 5 preguntas (mayor % = peor)</p>
+                        </div>
+                        <div className="bg-white p-5 rounded-xl shadow">
+                            <p className="text-slate-500 text-sm">Patrón detectado</p>
+                            <p className="text-sm font-medium">{patron}</p>
+                        </div>
+                    </div>
+
+                    {/* Gráficos */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
+                        <div className="bg-white p-4 rounded-xl shadow">
+                            <h3 className="font-bold mb-3">Promedio por pregunta</h3>
+                            <canvas ref={barChartRef} height="250"></canvas>
+                        </div>
+                        <div className="bg-white p-4 rounded-xl shadow">
+                            <h3 className="font-bold mb-3">Evolución diaria del estrés</h3>
+                            <canvas ref={lineChartRef} height="250"></canvas>
+                        </div>
+                    </div>
+
+                    {/* Tabla de últimas respuestas */}
+                    <div className="bg-white rounded-xl shadow overflow-hidden">
+                        <h3 className="font-bold p-4 border-b">Últimas respuestas (filtradas)</h3>
+                        <div className="overflow-x-auto">
+                            <table className="min-w-full text-sm">
+                                <thead className="bg-slate-100">
+                                    <tr><th className="px-4 py-2 text-left">Fecha</th>
+                                        {PREGUNTAS.map((_, i) => <th key={i} className="px-2 py-2">P{i+1}</th>)}
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {datosFiltrados.slice(-10).reverse().map(r => (
+                                        <tr key={r.id} className="border-b">
+                                            <td className="px-4 py-2">{new Date(r.timestamp).toLocaleString()}</td>
+                                            {r.respuestas.map((val, i) => <td key={i} className="px-2 py-2 text-center">{val}</td>)}
+                                        </tr>
+                                    ))}
+                                    {datosFiltrados.length === 0 && <tr><td colSpan="6" className="text-center py-4">No hay datos</td></tr>}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // ----- COMPONENTE PRINCIPAL APP -----
+        const App = () => {
+            const [loggedIn, setLoggedIn] = React.useState(false);
+            const [showLogin, setShowLogin] = React.useState(false);
+            const [view, setView] = React.useState('public'); // 'public' o 'rrhh'
+
+            const handleLogin = () => {
+                setLoggedIn(true);
+                setShowLogin(false);
+                setView('rrhh');
+            };
+
+            const handleLogout = () => {
+                setLoggedIn(false);
+                setView('public');
+            };
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-indigo-50 via-white to-slate-50">
+                    <header className="bg-white shadow-sm sticky top-0 z-10">
+                        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+                            <span className="text-2xl font-black text-indigo-600">MINDS</span>
+                            <div className="flex gap-3">
+                                <button 
+                                    onClick={() => { setView('public'); if (loggedIn && view === 'rrhh') setLoggedIn(false); }}
+                                    className={`px-4 py-2 rounded-full text-sm font-medium transition ${view === 'public' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}
+                                >
+                                    Encuesta
+                                </button>
+                                {!loggedIn ? (
+                                    <button onClick={() => setShowLogin(true)} className="bg-indigo-600 text-white px-4 py-2 rounded-full text-sm hover:bg-indigo-700">
+                                        Panel RR.HH.
+                                    </button>
+                                ) : (
+                                    <button onClick={() => setView('rrhh')} className={`px-4 py-2 rounded-full text-sm font-medium ${view === 'rrhh' ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600'}`}>
+                                        Panel RR.HH.
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    </header>
+
+                    <main className="py-12 px-4 sm:px-6 lg:px-8">
+                        {view === 'public' ? (
+                            <div className="max-w-4xl mx-auto">
+                                <div className="text-center mb-8">
+                                    <h2 className="text-3xl font-extrabold text-slate-900">Encuesta Anónima de Bienestar</h2>
+                                    <p className="text-slate-500 mt-2">Tu opinión es confidencial y nos ayuda a mejorar el ambiente laboral.</p>
+                                </div>
+                                <EncuestaPublica />
+                            </div>
+                        ) : (
+                            loggedIn ? <PanelRRHH onLogout={handleLogout} /> : <div className="text-center">No tienes acceso. Usa el botón "Panel RR.HH." para iniciar sesión.</div>
+                        )}
+                    </main>
+
+                    <footer className="bg-slate-100 border-t py-6 text-center text-slate-500 text-xs">
+                        <p>MINDS &copy; 2026 - Monitoreo de bienestar laboral | Datos almacenados localmente de forma anónima</p>
+                    </footer>
+
+                    {showLogin && <LoginModal onLogin={handleLogin} onClose={() => setShowLogin(false)} />}
+                </div>
+            );
+        };
+
+        // Renderizar aplicación
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
